@@ -9,6 +9,12 @@
 (define-constant err-task-not-completed (err u107))
 (define-constant err-already-verified (err u108))
 
+(define-constant reputation-base-score u1000)
+(define-constant task-completion-bonus u10)
+(define-constant dispute-penalty u50)
+(define-constant timely-verification-bonus u5)
+(define-constant late-verification-penalty u20)
+
 (define-data-var next-escrow-id uint u1)
 
 (define-map escrows
@@ -294,4 +300,86 @@
 
 (define-read-only (get-next-escrow-id)
   (var-get next-escrow-id)
+)
+
+(define-map user-reputation
+  { user: principal }
+  {
+    score: uint,
+    total-escrows: uint,
+    completed-tasks: uint,
+    disputes-raised: uint,
+    disputes-won: uint,
+    avg-verification-time: uint,
+    last-activity: uint
+  }
+)
+
+(define-public (update-freelancer-reputation (freelancer principal) (escrow-id uint) (bonus-points uint))
+  (let
+    (
+      (current-rep (default-to 
+        { score: reputation-base-score, total-escrows: u0, completed-tasks: u0, 
+          disputes-raised: u0, disputes-won: u0, avg-verification-time: u0, last-activity: u0 }
+        (map-get? user-reputation { user: freelancer })))
+      (new-score (+ (get score current-rep) bonus-points))
+    )
+    (map-set user-reputation
+      { user: freelancer }
+      (merge current-rep {
+        score: new-score,
+        completed-tasks: (+ (get completed-tasks current-rep) u1),
+        last-activity: stacks-block-height
+      })
+    )
+    (ok new-score)
+  )
+)
+
+(define-public (update-client-reputation (client principal) (verification-time uint) (disputed bool))
+  (let
+    (
+      (current-rep (default-to 
+        { score: reputation-base-score, total-escrows: u0, completed-tasks: u0, 
+          disputes-raised: u0, disputes-won: u0, avg-verification-time: u0, last-activity: u0 }
+        (map-get? user-reputation { user: client })))
+      (time-bonus (if (<= verification-time u72) timely-verification-bonus u0))
+      (time-penalty (if (> verification-time u144) late-verification-penalty u0))
+      (dispute-adjustment (if disputed (- u0 dispute-penalty) u0))
+      (score-change (- (+ time-bonus) (+ time-penalty dispute-adjustment)))
+      (new-score (+ (get score current-rep) score-change))
+      (new-avg-time (/ (+ (* (get avg-verification-time current-rep) (get completed-tasks current-rep)) verification-time) 
+                       (+ (get completed-tasks current-rep) u1)))
+    )
+    (map-set user-reputation
+      { user: client }
+      (merge current-rep {
+        score: new-score,
+        completed-tasks: (+ (get completed-tasks current-rep) u1),
+        avg-verification-time: new-avg-time,
+        last-activity: stacks-block-height
+      })
+    )
+    (ok new-score)
+  )
+)
+
+(define-read-only (get-user-reputation (user principal))
+  (map-get? user-reputation { user: user })
+)
+
+(define-read-only (get-reputation-score (user principal))
+  (match (map-get? user-reputation { user: user })
+    rep-data (get score rep-data)
+    reputation-base-score
+  )
+)
+
+(define-read-only (calculate-trust-level (user principal))
+  (let ((score (get-reputation-score user)))
+    (if (>= score u1500) "excellent"
+      (if (>= score u1200) "good"
+        (if (>= score u800) "average"
+          "below-average")))
+  )
 )
