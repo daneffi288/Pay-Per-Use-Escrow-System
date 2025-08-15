@@ -383,3 +383,154 @@
           "below-average")))
   )
 )
+
+(define-map milestone-bonuses
+  { escrow-id: uint }
+  {
+    bonus-pool: uint,
+    early-completion-bonus: uint,
+    quality-streak-bonus: uint,
+    streak-threshold: uint,
+    early-completion-threshold: uint,
+    total-bonuses-paid: uint
+  }
+)
+
+(define-map freelancer-milestones
+  { escrow-id: uint }
+  {
+    current-streak: uint,
+    max-streak: uint,
+    early-completions: uint,
+    total-bonus-earned: uint,
+    last-task-submitted: uint
+  }
+)
+
+(define-public (set-milestone-bonuses (escrow-id uint) (bonus-amount uint) (early-bonus uint) 
+                                     (quality-bonus uint) (streak-req uint) (early-req uint))
+  (let
+    (
+      (escrow (unwrap! (map-get? escrows { escrow-id: escrow-id }) err-not-found))
+    )
+    (asserts! (is-eq tx-sender (get client escrow)) err-unauthorized)
+    (asserts! (get is-active escrow) err-invalid-status)
+    (asserts! (> bonus-amount u0) err-invalid-amount)
+    (asserts! (>= (stx-get-balance tx-sender) bonus-amount) err-insufficient-funds)
+    
+    (try! (stx-transfer? bonus-amount tx-sender (as-contract tx-sender)))
+    
+    (map-set milestone-bonuses
+      { escrow-id: escrow-id }
+      {
+        bonus-pool: bonus-amount,
+        early-completion-bonus: early-bonus,
+        quality-streak-bonus: quality-bonus,
+        streak-threshold: streak-req,
+        early-completion-threshold: early-req,
+        total-bonuses-paid: u0
+      }
+    )
+    
+    (map-set freelancer-milestones
+      { escrow-id: escrow-id }
+      {
+        current-streak: u0,
+        max-streak: u0,
+        early-completions: u0,
+        total-bonus-earned: u0,
+        last-task-submitted: u0
+      }
+    )
+    
+    (ok true)
+  )
+)
+
+(define-public (trigger-milestone-check (escrow-id uint) (task-id uint))
+  (let
+    (
+      (escrow (unwrap! (map-get? escrows { escrow-id: escrow-id }) err-not-found))
+      (task (unwrap! (map-get? task-submissions { escrow-id: escrow-id, task-id: task-id }) err-not-found))
+      (bonus-info (map-get? milestone-bonuses { escrow-id: escrow-id }))
+      (milestone-info (map-get? freelancer-milestones { escrow-id: escrow-id }))
+    )
+    (asserts! (get is-verified task) err-invalid-status)
+    (asserts! (is-some bonus-info) err-not-found)
+    (asserts! (is-some milestone-info) err-not-found)
+    
+    (let
+      (
+        (bonuses (unwrap-panic bonus-info))
+        (milestones (unwrap-panic milestone-info))
+        (task-time (- (get submitted-at task) (get last-task-submitted milestones)))
+        (is-early (< task-time (get early-completion-threshold bonuses)))
+        (new-streak (if is-early (+ (get current-streak milestones) u1) u0))
+        (earned-bonus (calculate-bonus-amount bonuses milestones new-streak is-early))
+      )
+      
+      (if (and (> earned-bonus u0) (<= earned-bonus (- (get bonus-pool bonuses) (get total-bonuses-paid bonuses))))
+        (begin
+          (try! (as-contract (stx-transfer? earned-bonus tx-sender (get freelancer escrow))))
+          
+          (map-set milestone-bonuses
+            { escrow-id: escrow-id }
+            (merge bonuses { total-bonuses-paid: (+ (get total-bonuses-paid bonuses) earned-bonus) })
+          )
+          
+          (map-set freelancer-milestones
+            { escrow-id: escrow-id }
+            (merge milestones {
+              current-streak: new-streak,
+              max-streak: (if (> new-streak (get max-streak milestones)) new-streak (get max-streak milestones)),
+              early-completions: (if is-early (+ (get early-completions milestones) u1) (get early-completions milestones)),
+              total-bonus-earned: (+ (get total-bonus-earned milestones) earned-bonus),
+              last-task-submitted: (get submitted-at task)
+            })
+          )
+        )
+        (map-set freelancer-milestones
+          { escrow-id: escrow-id }
+          (merge milestones {
+            current-streak: new-streak,
+            last-task-submitted: (get submitted-at task)
+          })
+        )
+      )
+      
+      (ok earned-bonus)
+    )
+  )
+)
+
+(define-private (calculate-bonus-amount (bonuses (tuple (bonus-pool uint) (early-completion-bonus uint) 
+                                                       (quality-streak-bonus uint) (streak-threshold uint) 
+                                                       (early-completion-threshold uint) (total-bonuses-paid uint)))
+                                       (milestones (tuple (current-streak uint) (max-streak uint) 
+                                                         (early-completions uint) (total-bonus-earned uint) 
+                                                         (last-task-submitted uint)))
+                                       (new-streak uint) (is-early bool))
+  (let
+    (
+      (early-bonus (if is-early (get early-completion-bonus bonuses) u0))
+      (streak-bonus (if (and (> new-streak u0) (is-eq (mod new-streak (get streak-threshold bonuses)) u0))
+                        (get quality-streak-bonus bonuses) u0))
+    )
+    (+ early-bonus streak-bonus)
+  )
+)
+
+(define-read-only (get-milestone-bonuses (escrow-id uint))
+  (map-get? milestone-bonuses { escrow-id: escrow-id })
+)
+
+(define-read-only (get-freelancer-milestones (escrow-id uint))
+  (map-get? freelancer-milestones { escrow-id: escrow-id })
+)
+
+(define-read-only (get-available-bonus-pool (escrow-id uint))
+  (match (map-get? milestone-bonuses { escrow-id: escrow-id })
+    bonus-info (- (get bonus-pool bonus-info) (get total-bonuses-paid bonus-info))
+    u0
+  )
+)
