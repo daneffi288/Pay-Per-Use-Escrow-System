@@ -534,3 +534,90 @@
     u0
   )
 )
+
+(define-data-var next-template-id uint u1)
+
+(define-map escrow-templates
+  { template-id: uint }
+  {
+    creator: principal,
+    name: (string-ascii 64),
+    category: (string-ascii 32),
+    amount-per-task: uint,
+    total-tasks: uint,
+    verification-period: uint,
+    auto-milestone-bonus: uint,
+    early-bonus: uint,
+    quality-bonus: uint,
+    streak-threshold: uint,
+    usage-count: uint,
+    is-active: bool,
+    created-at: uint
+  }
+)
+
+(define-map template-categories
+  { category: (string-ascii 32) }
+  { template-count: uint }
+)
+
+(define-public (create-template (name (string-ascii 64)) (category (string-ascii 32))
+                               (amount-per-task uint) (total-tasks uint) (verification-period uint)
+                               (milestone-bonus uint) (early-bonus uint) (quality-bonus uint) (streak-req uint))
+  (let ((template-id (var-get next-template-id)))
+    (asserts! (> amount-per-task u0) err-invalid-amount)
+    (asserts! (> total-tasks u0) err-invalid-amount)
+    (asserts! (> verification-period u0) err-invalid-amount)
+    
+    (map-set escrow-templates
+      { template-id: template-id }
+      {
+        creator: tx-sender,
+        name: name,
+        category: category,
+        amount-per-task: amount-per-task,
+        total-tasks: total-tasks,
+        verification-period: verification-period,
+        auto-milestone-bonus: milestone-bonus,
+        early-bonus: early-bonus,
+        quality-bonus: quality-bonus,
+        streak-threshold: streak-req,
+        usage-count: u0,
+        is-active: true,
+        created-at: stacks-block-height
+      })
+    
+    (let ((current-count (default-to u0 (get template-count (map-get? template-categories { category: category })))))
+      (map-set template-categories { category: category } { template-count: (+ current-count u1) }))
+    
+    (var-set next-template-id (+ template-id u1))
+    (ok template-id)))
+
+(define-public (create-escrow-from-template (template-id uint) (freelancer principal))
+  (let ((template (unwrap! (map-get? escrow-templates { template-id: template-id }) err-not-found)))
+    (asserts! (get is-active template) err-invalid-status)
+    
+    (let ((escrow-id (unwrap! (create-escrow freelancer 
+                                           (get amount-per-task template) 
+                                           (get total-tasks template)) err-invalid-amount)))
+      
+      (if (> (get auto-milestone-bonus template) u0)
+        (unwrap! (set-milestone-bonuses escrow-id 
+                                       (get auto-milestone-bonus template)
+                                       (get early-bonus template)
+                                       (get quality-bonus template)
+                                       (get streak-threshold template)
+                                       (get verification-period template)) err-insufficient-funds)
+        true)
+      
+      (map-set escrow-templates
+        { template-id: template-id }
+        (merge template { usage-count: (+ (get usage-count template) u1) }))
+      
+      (ok escrow-id))))
+
+(define-read-only (get-template (template-id uint))
+  (map-get? escrow-templates { template-id: template-id }))
+
+(define-read-only (get-category-stats (category (string-ascii 32)))
+  (map-get? template-categories { category: category }))
