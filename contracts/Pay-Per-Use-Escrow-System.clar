@@ -621,3 +621,112 @@
 
 (define-read-only (get-category-stats (category (string-ascii 32)))
   (map-get? template-categories { category: category }))
+
+
+  (define-map installment-plans
+  { escrow-id: uint }
+  {
+    total-installments: uint,
+    completed-installments: uint,
+    amount-per-installment: uint,
+    interval-blocks: uint,
+    last-payment-block: uint,
+    next-payment-due: uint,
+    total-funded: uint,
+    is-plan-active: bool
+  }
+)
+
+(define-map installment-history
+  { escrow-id: uint, installment-number: uint }
+  {
+    amount: uint,
+    paid-at: uint,
+    funded-by: principal
+  }
+)
+
+(define-public (setup-installment-plan (escrow-id uint) (num-installments uint) (interval-blocks uint))
+  (let
+    (
+      (escrow (unwrap! (map-get? escrows { escrow-id: escrow-id }) err-not-found))
+      (total-amount (get total-deposited escrow))
+      (installment-amount (/ total-amount num-installments))
+      (first-payment-amount (+ installment-amount (mod total-amount num-installments)))
+    )
+    (asserts! (is-eq tx-sender (get client escrow)) err-unauthorized)
+    (asserts! (get is-active escrow) err-invalid-status)
+    (asserts! (> num-installments u1) err-invalid-amount)
+    (asserts! (> interval-blocks u0) err-invalid-amount)
+    (asserts! (is-none (map-get? installment-plans { escrow-id: escrow-id })) err-already-exists)
+    
+    (map-set installment-plans
+      { escrow-id: escrow-id }
+      {
+        total-installments: num-installments,
+        completed-installments: u0,
+        amount-per-installment: installment-amount,
+        interval-blocks: interval-blocks,
+        last-payment-block: u0,
+        next-payment-due: stacks-block-height,
+        total-funded: u0,
+        is-plan-active: true
+      }
+    )
+    
+    (ok true)
+  )
+)
+
+(define-public (process-installment (escrow-id uint))
+  (let
+    (
+      (escrow (unwrap! (map-get? escrows { escrow-id: escrow-id }) err-not-found))
+      (plan (unwrap! (map-get? installment-plans { escrow-id: escrow-id }) err-not-found))
+    )
+    (asserts! (is-eq tx-sender (get client escrow)) err-unauthorized)
+    (asserts! (get is-plan-active plan) err-invalid-status)
+    (asserts! (< (get completed-installments plan) (get total-installments plan)) err-invalid-status)
+    (asserts! (>= stacks-block-height (get next-payment-due plan)) err-unauthorized)
+    
+    (let
+      (
+        (installment-num (+ (get completed-installments plan) u1))
+        (payment-amount (get amount-per-installment plan))
+      )
+      (asserts! (>= (stx-get-balance tx-sender) payment-amount) err-insufficient-funds)
+      
+      (try! (stx-transfer? payment-amount tx-sender (as-contract tx-sender)))
+      
+      (map-set installment-history
+        { escrow-id: escrow-id, installment-number: installment-num }
+        {
+          amount: payment-amount,
+          paid-at: stacks-block-height,
+          funded-by: tx-sender
+        }
+      )
+      
+      (map-set installment-plans
+        { escrow-id: escrow-id }
+        (merge plan {
+          completed-installments: installment-num,
+          last-payment-block: stacks-block-height,
+          next-payment-due: (+ stacks-block-height (get interval-blocks plan)),
+          total-funded: (+ (get total-funded plan) payment-amount),
+          is-plan-active: (< installment-num (get total-installments plan))
+        })
+      )
+      
+      (ok payment-amount)
+    )
+  )
+)
+
+(define-read-only (get-installment-status (escrow-id uint))
+  (map-get? installment-plans { escrow-id: escrow-id })
+)
+
+(define-read-only (get-installment-payment (escrow-id uint) (installment-number uint))
+  (map-get? installment-history { escrow-id: escrow-id, installment-number: installment-number })
+)
