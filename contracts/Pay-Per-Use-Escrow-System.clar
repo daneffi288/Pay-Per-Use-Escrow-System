@@ -730,3 +730,89 @@
 (define-read-only (get-installment-payment (escrow-id uint) (installment-number uint))
   (map-get? installment-history { escrow-id: escrow-id, installment-number: installment-number })
 )
+
+(define-map multi-sig-config
+  { escrow-id: uint }
+  {
+    required-approvals: uint,
+    approval-threshold-amount: uint,
+    is-enabled: bool
+  }
+)
+
+(define-map approvers
+  { escrow-id: uint, approver: principal }
+  { is-active: bool, added-at: uint }
+)
+
+(define-map task-approvals
+  { escrow-id: uint, task-id: uint, approver: principal }
+  { approved: bool, approved-at: uint }
+)
+
+(define-public (enable-multi-sig (escrow-id uint) (required-approvals uint) (threshold-amount uint) (approver-list (list 10 principal)))
+  (let
+    (
+      (escrow (unwrap! (map-get? escrows { escrow-id: escrow-id }) err-not-found))
+    )
+    (asserts! (is-eq tx-sender (get client escrow)) err-unauthorized)
+    (asserts! (get is-active escrow) err-invalid-status)
+    (asserts! (> required-approvals u0) err-invalid-amount)
+    (asserts! (<= required-approvals u10) err-invalid-amount)
+    (asserts! (>= threshold-amount u0) err-invalid-amount)
+    
+    (map-set multi-sig-config
+      { escrow-id: escrow-id }
+      {
+        required-approvals: required-approvals,
+        approval-threshold-amount: threshold-amount,
+        is-enabled: true
+      }
+    )
+    
+    (fold add-approver-to-list approver-list escrow-id)
+    (ok true)
+  )
+)
+
+(define-private (add-approver-to-list (approver principal) (escrow-id uint))
+  (begin
+    (map-set approvers
+      { escrow-id: escrow-id, approver: approver }
+      { is-active: true, added-at: stacks-block-height }
+    )
+    escrow-id
+  )
+)
+
+(define-public (approve-task-multi-sig (escrow-id uint) (task-id uint))
+  (let
+    (
+      (escrow (unwrap! (map-get? escrows { escrow-id: escrow-id }) err-not-found))
+      (task (unwrap! (map-get? task-submissions { escrow-id: escrow-id, task-id: task-id }) err-not-found))
+      (approver-status (unwrap! (map-get? approvers { escrow-id: escrow-id, approver: tx-sender }) err-unauthorized))
+    )
+    (asserts! (get is-active approver-status) err-unauthorized)
+    (asserts! (not (get is-verified task)) err-already-verified)
+    (asserts! (not (get is-disputed task)) err-invalid-status)
+    
+    (map-set task-approvals
+      { escrow-id: escrow-id, task-id: task-id, approver: tx-sender }
+      { approved: true, approved-at: stacks-block-height }
+    )
+    
+    (ok true)
+  )
+)
+
+(define-read-only (get-multi-sig-config (escrow-id uint))
+  (map-get? multi-sig-config { escrow-id: escrow-id })
+)
+
+(define-read-only (check-approver-status (escrow-id uint) (approver principal))
+  (map-get? approvers { escrow-id: escrow-id, approver: approver })
+)
+
+(define-read-only (get-task-approval (escrow-id uint) (task-id uint) (approver principal))
+  (map-get? task-approvals { escrow-id: escrow-id, task-id: task-id, approver: approver })
+)
